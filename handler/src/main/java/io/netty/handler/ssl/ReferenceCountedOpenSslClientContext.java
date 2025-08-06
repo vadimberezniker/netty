@@ -21,6 +21,9 @@ import io.netty.util.internal.SuppressJava6Requirement;
 import io.netty.internal.tcnative.SSL;
 import io.netty.internal.tcnative.SSLContext;
 
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.PrintStream;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
@@ -83,6 +86,43 @@ public final class ReferenceCountedOpenSslClientContext extends ReferenceCounted
     @Override
     public OpenSslSessionContext sessionContext() {
         return sessionContext;
+    }
+
+    private static class KeyLogger {
+        private PrintStream stream;
+
+        KeyLogger(String path) {
+            final PrintStream out;
+            try {
+                out = new PrintStream(path);
+            } catch (FileNotFoundException e) {
+                throw new RuntimeException(e);
+            }
+            this.stream = out;
+        }
+
+        synchronized void write(byte[] data) throws IOException {
+            this.stream.write(data);
+            this.stream.println();
+        }
+    }
+
+    private static KeyLogger keyLogger;
+
+    private static synchronized KeyLogger getKeyLogger() {
+        if (keyLogger != null) {
+            return keyLogger;
+        }
+
+        final String keyLogDir = System.getProperty("io.netty.tlsKeyLogDir");
+        if (keyLogDir == null) {
+            return null;
+        }
+
+        final String keyLogFile = keyLogDir + "/tls_key_log_" + System.currentTimeMillis();
+        System.out.println("Logging TLS keys to " + keyLogFile);
+        keyLogger = new KeyLogger(keyLogFile);
+        return keyLogger;
     }
 
     static OpenSslSessionContext newSessionContext(ReferenceCountedOpenSslContext thiz, long ctx,
@@ -179,6 +219,16 @@ public final class ReferenceCountedOpenSslClientContext extends ReferenceCounted
                 context.setTicketKeys();
             }
 
+            final KeyLogger keyLogger = getKeyLogger();
+            if (keyLogger != null) {
+                SSLContext.setKeyLogCallback(ctx, (l, bytes) -> {
+                    try {
+                        keyLogger.write(bytes);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+            }
             keyMaterialProvider = null;
             return context;
         } finally {
